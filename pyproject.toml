@@ -1,0 +1,11 @@
+[project]
+name = "mech-interp"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    "accelerate>=1.16.0",
+    "matplotlib>=3.11.2",
+    "nnsight>=0.8.4",
+]
