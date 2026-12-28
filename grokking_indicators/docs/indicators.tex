@@ -1,0 +1,574 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,calc}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,citecolor=blue!50!black,urlcolor=blue!50!black]{hyperref}
+
+\definecolor{pblue}{HTML}{257DE0}
+\definecolor{porange}{HTML}{F47230}
+\definecolor{paqua}{HTML}{00B894}
+\definecolor{pgrey}{HTML}{666666}
+
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\E}{\mathbb{E}}
+\newcommand{\norm}[1]{\left\lVert #1 \right\rVert}
+\newcommand{\todo}[1]{\par\noindent\fcolorbox{porange}{porange!8}{\parbox{\dimexpr\linewidth-2\fboxsep-2\fboxrule}{\textbf{TODO.} #1}}\par}
+
+\graphicspath{{figures/}}
+
+\title{Early-warning indicators of grokking:\\ background, intuition and figures}
+\author{Notes for the \texttt{grokking\_indicators} harness}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+These notes explain what each indicator in the harness measures, why it might move before a network
+generalises, and what it actually does on one canonical grokking run. All figures come from
+\texttt{figures.py} and a single training run (seed 0, default config), so they are for building intuition,
+not evidence: one run cannot say whether an indicator is a \emph{reliable} early warning. That needs the
+control runs (memorise but never grok) from the sweep.
+\end{abstract}
+
+\tableofcontents
+
+%======================================================================
+\section{The setup}
+\label{sec:setup}
+
+\paragraph{Task.} Modular addition: given $a,b\in\{0,\dots,p-1\}$ with $p=113$, predict $c=(a+b)\bmod p$. The
+input is the token sequence $[a,\,b,\,=]$ and the model predicts $c$ at the ``$=$'' position. There are
+$p^2=12{,}769$ pairs; a random 30\% are the training set and the rest are the test set.
+
+\paragraph{Model.} A one-layer transformer without LayerNorm: embedding $W_E\in\R^{(p+1)\times d}$ with $d=128$,
+learned positions, one attention layer with 4 heads (a fused $W_{QKV}\in\R^{3d\times d}$ and output $W_O$), an
+MLP with $512$ hidden ReLU units, and unembedding $W_U\in\R^{p\times d}$. Trained full-batch with AdamW, learning
+rate $10^{-3}$ and weight decay $\lambda_{\mathrm{wd}}=1$.
+
+\paragraph{What grokking looks like.} Figure~\ref{fig:overview} shows the three phases every indicator is
+measured against:
+\begin{enumerate}
+  \item \textbf{Memorise.} Train accuracy reaches 100\% within a few hundred steps; test accuracy stays at
+  chance ($1/p\approx 0.9\%$).
+  \item \textbf{Plateau.} For thousands of steps nothing visible changes: train loss is near zero and test
+  accuracy near chance. Internally, weight decay keeps pulling the weights towards smaller-norm solutions.
+  \item \textbf{Generalise.} Test accuracy jumps to $\approx 100\%$ over a few hundred steps.
+\end{enumerate}
+In this run memorisation is at step 200 and grokking at step 7800. Note the train-loss spike around step
+6800: the run briefly destabilises just before generalising, a pattern often reported near grokking.
+
+The research question is whether any cheap, label-free quantity computed from the weights, activations or
+gradients moves \emph{during the plateau}, before the test-accuracy jump, and does \emph{not} move in runs
+that never grok.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{overview.pdf}
+  \caption{The canonical run. Dotted line: memorisation step (train accuracy first $\geq 99\%$). Dashed line:
+  grokking step (test accuracy $\geq 95\%$ from then on). The plateau in between is where an early-warning
+  indicator has to fire.}
+  \label{fig:overview}
+\end{figure}
+
+\paragraph{Why does it generalise at all?} Nanda et al.\ (2023) reverse-engineered this exact setup. The
+generalising solution is a \emph{Fourier circuit}: the embedding maps $a$ to $\cos(\omega_k a)$ and
+$\sin(\omega_k a)$ for a handful of key frequencies $\omega_k = 2\pi k/p$; attention and the MLP multiply these
+to get $\cos(\omega_k(a+b))$ via trig identities; the unembedding reads off $c$ by
+$\cos(\omega_k(a+b-c))$, which peaks exactly when $c=a+b \bmod p$. Memorisation, by contrast, uses a
+lookup table spread over many directions. Both fit the training set, but the Fourier circuit has a much
+smaller weight norm, so weight decay slowly favours it. Grokking is the moment it takes over. Most
+indicators below are attempts to see that takeover coming.
+
+Figure~\ref{fig:fourier} shows this directly: the share of embedding power in each frequency. After
+memorisation it is spread almost uniformly (the top five frequencies hold 18\%); mid-plateau they hold 31\%; after
+grokking, 90\%. The circuit is visibly forming during the plateau, long before test accuracy moves. That is
+the whole reason to hope for early warnings: Nanda et al.\ called such hidden-but-steady changes
+\emph{progress measures}.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{fourier.pdf}
+  \caption{Fourier spectrum of the token embedding at three checkpoints. For each frequency $k$ the bar is
+  $\norm{c_k^\top W_E}^2 + \norm{s_k^\top W_E}^2$, normalised to sum to one, where $c_k, s_k\in\R^p$ are the
+  unit-norm cosine and sine vectors $\cos(2\pi k x/p)$, $\sin(2\pi k x/p)$. Sparse peaks = the Fourier
+  circuit.}
+  \label{fig:fourier}
+\end{figure}
+
+%======================================================================
+\section{The indicators at a glance}
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{@{}llll@{}}
+\toprule
+Indicator & Reads & Expected during plateau & Source \\
+\midrule
+Weight norm $\norm{\theta}_2$ & weights & falls & Liu+ 2022; Nanda+ 2023 \\
+Effective rank $H(\tilde\sigma)$ & weights & falls & Yunis et al.\ 2024 \\
+ILDR & activations, test labels & rises & Golwala 2026 \\
+Head cosine similarity $\bar s$ & attention patterns & regime-dependent & Verma 2026 \\
+Head entropy std $\sigma_H$ & attention patterns & regime-dependent & Verma 2026 \\
+Commutator defect $D$ & gradients, curvature & rises & Xu 2026 \\
+LLC $\hat\lambda$ & loss landscape (SGLD) & falls & Lau et al.\ 2024 \\
+\bottomrule
+\end{tabular}
+\caption{The seven quantities logged by the harness. ILDR needs held-out labels, so it is not label-free;
+it is included because it is the strongest published baseline.}
+\label{tab:summary}
+\end{table}
+
+Figure~\ref{fig:grid} shows all of them on the canonical run. Read it alongside the sections below.
+
+\begin{figure}[p]
+  \centering
+  \includegraphics[width=\linewidth]{indicator_grid.pdf}
+  \caption{Every indicator on the canonical run. Grey band: memorisation; blue band: after grokking. Log
+  scale for ILDR, the commutator defect and the LLC. LLC is computed every 10th log and uses provisional
+  sampler settings (Section~\ref{sec:todo}), so its values are not trustworthy yet.}
+  \label{fig:grid}
+\end{figure}
+
+%======================================================================
+\section{Weight norm}
+\label{sec:norm}
+
+\paragraph{Definition.}
+\[
+  \norm{\theta}_2 = \Big(\sum_{\ell} \norm{W_\ell}_F^2\Big)^{1/2},
+\]
+the Euclidean norm of all parameters stacked into one vector.
+
+\paragraph{Intuition.} With AdamW, each step multiplies the weights by $(1-\eta\lambda_{\mathrm{wd}})$ before
+adding the gradient update. Once the training loss is near zero the gradient is small, so the norm shrinks
+until the gradient pushes back. The network is then forced to find a solution that fits the training data
+\emph{with a smaller norm}. Liu et al.\ (2022, ``Omnigrok'') argued that grokking happens because the
+generalising solutions live at a smaller norm than the memorising ones: training first lands on a
+large-norm memorising solution, then weight decay drags it inward until it reaches the ``Goldilocks zone'' of
+norms where generalising solutions exist. Varying the initialisation scale directly moves the starting norm,
+which is why \texttt{init\_scale} is a sweep axis.
+
+\paragraph{What to expect.} A steady fall through the plateau. That steadiness is the problem: it falls in runs
+that never grok too, so a detector based on its \emph{level} will fire in controls. A detector based on its
+\emph{rate} (the rolling rule in Section~\ref{sec:onset}) may do better.
+
+\paragraph{In this run.} The norm jumps from 37 to 59 during memorisation, then falls almost linearly to about 45
+by step 7000 and drops further at grokking. The plateau rule fires 2600 steps early; the rolling rule fires 700
+steps \emph{late}, because the only change in rate is the drop at grokking itself.
+
+%======================================================================
+\section{Effective rank}
+\label{sec:erank}
+
+\paragraph{Definition.} For a weight matrix $W$ with singular values $\sigma_1\geq\dots\geq\sigma_r\geq 0$,
+normalise them to a probability vector and take its entropy (Yunis et al.\ 2024, Eq.~1; Roy \& Vetterli 2007):
+\[
+  \tilde\sigma_i = \frac{\sigma_i}{\sum_j \sigma_j}, \qquad
+  H(W) = -\sum_{i=1}^{r} \tilde\sigma_i \log \tilde\sigma_i, \qquad
+  \operatorname{erank}(W) = e^{H(W)}.
+\]
+$e^{H}$ ranges from 1 (one non-zero singular value) to $r$ (all equal), and counts ``how many directions the
+matrix really uses''. The harness logs both, per matrix, and averages over $W_{QKV}$, $W_O$, $W_{\mathrm{in}}$
+and $W_{\mathrm{out}}$ (\texttt{erank\_H\_mean}, \texttt{erank\_mean}). The paper reports $H$ per matrix and no
+aggregate, so the average is our addition.
+
+\paragraph{Intuition.} A lookup table needs many independent directions; the Fourier circuit needs only two per
+key frequency (a cosine and a sine). So the transition from memorisation to the circuit should look like the
+singular-value spectrum collapsing onto a few directions (Figure~\ref{fig:spectra}). Yunis et al.\ found that
+low-rank structure emerges with generalisation across many settings, and that weight decay drives it.
+
+\paragraph{What to expect.} A fall, often starting well before grokking because weight decay compresses the
+spectrum all along. Same caveat as the weight norm: compression alone may not be specific to grokking runs.
+
+\paragraph{In this run.} $H$ falls smoothly from 4.75 to 3.95 across the plateau, ticks up briefly at grokking,
+then falls again. For $W_{QKV}$, $e^H$ goes from 92 (memorised) to 53 (mid-plateau) to 41 (grokked). The plateau
+rule fires 5000 steps early, i.e.\ as soon as scoring starts: pure drift. The rolling rule never fires.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{spectra.pdf}
+  \caption{Normalised singular values $\tilde\sigma_i$ (log--log) of the attention and MLP input matrices at
+  three checkpoints. A spectrum that drops steeply after a few indices has low entropy $H$ and low effective
+  rank $e^H$.}
+  \label{fig:spectra}
+\end{figure}
+
+%======================================================================
+\section{Inter/intra-class distance ratio (ILDR)}
+\label{sec:ildr}
+
+\paragraph{Definition.} Take the final residual stream $h(x)\in\R^d$ at the ``$=$'' position (just before
+unembedding), on a held-out subsample. Group the points by their true answer $c$. With class centroids
+$\mu_c = \frac{1}{|S_c|}\sum_{x\in S_c} h(x)$ over the $K$ classes that have at least two points (Golwala 2026,
+reference code):
+\[
+  \text{intra} = \frac{1}{K}\sum_{c} \frac{1}{|S_c|}\sum_{x\in S_c}\norm{h(x)-\mu_c}^2, \qquad
+  \text{inter} = \frac{1}{K(K-1)}\sum_{c\neq c'}\norm{\mu_c-\mu_{c'}}^2, \qquad
+  \mathrm{ILDR} = \frac{\text{inter}}{\text{intra}}.
+\]
+This is a cousin of Fisher's discriminant ratio: high when classes form tight, well-separated clusters.
+
+\paragraph{Intuition.} During memorisation the network maps each training pair to its answer, but test inputs
+with the same answer land in unrelated places, so on held-out data the classes overlap (low ILDR). Once the
+circuit forms, every input with the same $c=a+b$ goes through the same trig computation and lands near the
+same point, whether it was trained on or not (Figure~\ref{fig:ildr}). Because representations can start
+organising before the read-out is accurate enough to flip the argmax, ILDR can rise before test accuracy does.
+
+\paragraph{Caveat.} ILDR uses held-out labels. If you have held-out labels you could also just watch test
+loss, which falls before test accuracy rises. So ILDR is a strong baseline rather than a deployable monitor;
+a fair comparison should include test loss as an extra baseline.
+
+\paragraph{In this run.} ILDR grows almost exactly exponentially through the plateau (a straight line on the log
+axis of Figure~\ref{fig:grid}, from 0.2 to about 2), then jumps at grokking. That makes it an excellent
+\emph{progress measure} but a poor \emph{alarm} under our rules: the plateau rule fires 5000 steps early (as
+soon as scoring starts), and the rolling rule never fires, because a constant slope in log space has no change
+in rate. The paper's own rule ($2.5\times$ its value at step 3000) fires 2600 steps early. In
+Figure~\ref{fig:ildr} the grokked residuals lie on a ring, which is the key-frequency circle of the Fourier
+circuit, with each class occupying its own arc. (The ILDR values in that figure use the full test set, so they
+differ from the logged values, which use a 1500-point subsample.)
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{ildr_geometry.pdf}
+  \caption{Test-set residuals at the ``$=$'' position, projected onto the two directions along which the class
+  centroids vary most. Three of the 113 classes are coloured; the rest are grey. The ILDR in each title is
+  computed on the full test set with the same formula as the indicator.}
+  \label{fig:ildr}
+\end{figure}
+
+%======================================================================
+\section{Attention-head similarity and entropy spread}
+\label{sec:heads}
+
+\paragraph{Definition.} Let $A^{(h)}\in\R^{B\times T\times T}$ be head $h$'s attention probabilities on a batch
+of $B$ training inputs ($T=3$ positions, causal). Flatten each to a vector $a^{(h)}\in\R^{BT^2}$. Following
+Verma (2026, reference code):
+\[
+  \bar s = \frac{1}{H(H-1)}\sum_{h\neq h'} \frac{\langle a^{(h)}, a^{(h')}\rangle}{\norm{a^{(h)}}\norm{a^{(h')}}},
+  \qquad
+  \mathcal H_h = \frac{1}{BT}\sum_{b,t}\Big(-\sum_{t'} A^{(h)}_{b,t,t'}\log A^{(h)}_{b,t,t'}\Big),
+  \qquad
+  \sigma_H = \operatorname{std}_h(\mathcal H_h).
+\]
+$\bar s$ is the mean pairwise cosine similarity of the heads' attention patterns; $\sigma_H$ is how much the
+heads differ in how spread-out their attention is.
+
+\paragraph{Intuition.} If all heads do the same thing ($\bar s\to 1$, $\sigma_H\to 0$) the layer has redundant
+capacity; if heads specialise, $\bar s$ falls and $\sigma_H$ rises. The generalising circuit uses attention in a
+specific way (the ``$=$'' token reads both $a$ and $b$ so they can be multiplied in the MLP), so a change in
+how heads divide that work might show up before the read-out flips. Verma found the direction of change
+depends on the regime, hence ``either way'' in Table~\ref{tab:summary}; the onset rule scores $|z|$ for these.
+
+\paragraph{Caveat.} With $T=3$ positions and a causal mask, the first query row is fixed at $[1,0,0]$ and the
+second has two entries. These rows make every pair of heads look similar, which is why $\bar s$ sits high
+(around 0.8) in this setup. Only the ``$=$'' row carries much signal (Figure~\ref{fig:heads}, bottom).
+
+\paragraph{In this run.} The heads tell a clear mechanistic story. After memorisation they specialise: from the
+``$=$'' position, heads 0 and 2 attend mostly to $b$ and heads 1 and 3 mostly to $a$. After grokking every head
+attends 50/50 to $a$ and $b$. So here the direction is: similarity \emph{rises} (0.78 to 0.88) and entropy spread
+\emph{falls}, and most of the change happens at or after grokking rather than before it. $\sigma_H$ fires 800
+steps early under the rolling rule and 300 under the plateau rule; $\bar s$ fires only after grokking.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{heads.pdf}
+  \caption{Top: pairwise cosine similarity of the four heads' flattened attention patterns. Bottom: where each
+  head looks from the ``$=$'' position (averaged over 1024 training inputs), with each head's mean entropy
+  $\mathcal H_h$ in nats.}
+  \label{fig:heads}
+\end{figure}
+
+%======================================================================
+\section{Commutator defect}
+\label{sec:comm}
+
+\paragraph{Definition.} Take two independent minibatches $A$ and $B$ with gradients $g_A(\theta)$,
+$g_B(\theta)$. Do one SGD step on $A$ then one on $B$, and compare with the opposite order (Xu 2026, Def.~2):
+\[
+  \theta_{AB} = \theta - \eta g_A(\theta) - \eta g_B\big(\theta-\eta g_A(\theta)\big), \qquad
+  \theta_{BA} = \theta - \eta g_B(\theta) - \eta g_A\big(\theta-\eta g_B(\theta)\big),
+\]
+\[
+  D = \frac{\norm{\theta_{AB}-\theta_{BA}}}{\norm{\eta g_A}\,\norm{\eta g_B}}.
+\]
+The harness uses $\eta=10^{-3}$, batches of 512 drawn with replacement, and reports the median over $K=5$ pairs.
+
+\paragraph{What it measures.} Expand $g_B(\theta-\eta g_A) = g_B - \eta H_B g_A + O(\eta^2)$, where
+$H_B=\nabla^2 L_B(\theta)$ is the Hessian of batch $B$'s loss. The first-order terms cancel and
+\[
+  \theta_{AB}-\theta_{BA} = \eta^2\big(H_B g_A - H_A g_B\big) + O(\eta^3)
+  \quad\Longrightarrow\quad
+  D \approx \frac{\norm{H_B g_A - H_A g_B}}{\norm{g_A}\,\norm{g_B}}.
+\]
+This is the Lie bracket of the two gradient fields: it is zero when the batches' updates do not interact through
+curvature (e.g.\ a quadratic loss with a shared Hessian and parallel gradients), and large when the step on one
+batch changes the gradient of the other a lot. Figure~\ref{fig:comm} sketches it.
+
+\paragraph{Intuition.} During memorisation each batch's gradient mostly fixes its own examples, so updates on
+different batches barely interact. When a shared circuit forms, every example depends on the same few
+directions, so moving along $g_A$ changes $g_B$; the defect rises. Xu reported it rising before
+generalisation on SCAN and Dyck-language tasks.
+
+\paragraph{Caveats.}
+(1) The normalisation divides by $\norm{g_A}\norm{g_B}$, so $D$ scales like curvature divided by gradient size.
+On the plateau the gradients are tiny, so a rise in $D$ can come from shrinking gradients as well as growing
+interaction; logging $\norm{g}$ alongside would separate the two.
+(2) $\theta_{AB}$ and $\theta_{BA}$ are nearly equal, so subtracting them in float32 cancels catastrophically.
+The harness computes the difference from the gradients directly,
+$\theta_{AB}-\theta_{BA} = \eta\big[(g_B(\theta)-g_B(\theta_A)) + (g_A(\theta_B)-g_A(\theta))\big]$, which is
+algebraically identical.
+(3) It is \emph{spiky}. Even the median over five batch pairs jumps by $10$--$100\times$ at isolated steps on
+the plateau (Figure~\ref{fig:onset}, top).
+
+\paragraph{In this run.} The defect sits around 9--10 on the plateau, apart from isolated spikes, and climbs
+steadily from about step 6000 (20, 40, 80, \dots) until grokking. That climb is a genuine early signal of roughly
+1500--2000 steps. Whether a rule can catch it without being fooled by the spikes is the question for
+Section~\ref{sec:onset}.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[scale=1.2, >={Stealth[length=2.2mm]}, every node/.style={font=\small}]
+  \coordinate (O) at (0,0);
+  \coordinate (A) at (3.2,0.2);
+  \coordinate (B) at (0.2,2.4);
+  \coordinate (AB) at (3.9,2.5);
+  \coordinate (BA) at (3.0,3.1);
+  \draw[->, porange, thick] (O) -- (A) node[midway, below] {$-\eta g_A(\theta)$};
+  \draw[->, pblue, thick] (A) -- (AB) node[midway, right] {$-\eta g_B(\theta_A)$};
+  \draw[->, pblue, thick] (O) -- (B) node[midway, left] {$-\eta g_B(\theta)$};
+  \draw[->, porange, thick] (B) -- (BA) node[midway, above left] {$-\eta g_A(\theta_B)$};
+  \draw[very thick, black, dashed] (AB) -- (BA);
+  \fill (O) circle (1.3pt) node[below left] {$\theta$};
+  \fill (AB) circle (1.3pt) node[right] {$\theta_{AB}$};
+  \fill (BA) circle (1.3pt) node[above] {$\theta_{BA}$};
+  \node[pgrey, align=left, anchor=west] at (5.6,1.5) {dashed gap: $\norm{\theta_{AB}-\theta_{BA}}$\\$\approx \eta^2\norm{H_B g_A - H_A g_B}$\\[4pt]non-interacting batches: gap $=0$\\shared curvature: gap $>0$};
+\end{tikzpicture}
+\caption{The commutator defect. Two SGD steps in opposite orders end at different points when each batch's
+step changes the other batch's gradient. $D$ is the gap divided by the product of the step lengths.}
+\label{fig:comm}
+\end{figure}
+
+%======================================================================
+\section{Local learning coefficient (LLC)}
+\label{sec:llc}
+
+\paragraph{Background: singular learning theory.} For a model with $n$ training samples and empirical loss
+$L_n(w)$, the Bayesian free energy (negative log marginal likelihood) of a neighbourhood $\mathcal W$ of a
+minimum $w^*$ has the asymptotic expansion (Watanabe 2009)
+\[
+  F_n(\mathcal W) = -\log\int_{\mathcal W} e^{-nL_n(w)}\varphi(w)\,dw
+  \;=\; nL_n(w^*) + \lambda\log n + O_p(\log\log n).
+\]
+For a regular model (non-degenerate Hessian) $\lambda = \tfrac{d}{2}$, half the parameter count, which recovers
+BIC. Neural networks are \emph{singular}: many parameter directions do not change the function, the Hessian is
+degenerate, and $\lambda$ can be much smaller than $d/2$. The \emph{local learning coefficient} $\lambda(w^*)$
+is this coefficient for the neighbourhood of one minimum. It measures the effective complexity of the solution:
+lower $\lambda$ means more parameter volume achieves near-minimal loss, so the solution is simpler and is
+preferred by the posterior as $n$ grows.
+
+\paragraph{The volume picture.} Equivalently, $\lambda$ is the exponent of how the volume of near-optimal
+parameters shrinks as the tolerance tightens:
+\[
+  V(\epsilon) = \operatorname{vol}\{w\in\mathcal W : L(w)-L(w^*) < \epsilon\} \;\propto\; \epsilon^{\lambda}
+  (\log 1/\epsilon)^{m-1}.
+\]
+In one dimension, $L=w^2$ gives $V\propto\epsilon^{1/2}$ ($\lambda=\tfrac12$), while the flatter $L=w^4$ gives
+$V\propto\epsilon^{1/4}$ ($\lambda=\tfrac14$): more room near the minimum, lower complexity
+(Figure~\ref{fig:llc}).
+
+\paragraph{Estimator.} Lau et al.\ (2024) estimate $\lambda(w^*)$ by sampling from a tempered posterior localised
+at $w^*$,
+\[
+  p(w) \propto \exp\Big(-n\beta L_n(w) - \tfrac{\gamma}{2}\norm{w-w^*}^2\Big), \qquad \beta = \frac{1}{\log n},
+\]
+and using
+\[
+  \hat\lambda(w^*) = n\beta\,\Big(\E_{w\sim p}\big[L_n(w)\big] - L_n(w^*)\Big).
+\]
+The expectation is estimated with stochastic-gradient Langevin dynamics (SGLD):
+\[
+  w_{t+1} = w_t - \frac{\epsilon}{2}\Big(n\beta\,\nabla L_{\text{batch}}(w_t) + \gamma\,(w_t - w^*)\Big)
+  + \mathcal N(0,\epsilon I).
+\]
+In the 1-D example, the posterior $\propto e^{-n\beta L}$ is wider in the flat basin, but the loss it sees is
+smaller on average, and the product $n\beta\,\E[L]$ comes out as $\lambda$.
+
+\paragraph{Intuition for grokking.} The memorising solution uses many effective parameters; the Fourier circuit
+uses few, so $\hat\lambda$ should drop as the circuit takes over. Timaeus and several 2026 preprints report the
+LLC falling around grokking. Because SGLD needs no labels beyond the training set and is a direct measure of
+the complexity that weight decay is minimising, it is the most theoretically motivated indicator here, and
+also the most expensive and fiddly.
+
+\paragraph{In this run (provisional settings).} $\hat\lambda$ goes from about 3 at initialisation to about 110
+just after memorisation, falls steadily to about 35 across the plateau, bumps up near step 7000 (the same place
+the training loss spikes) and settles around 40 after grokking. The fall is in the expected direction, but it is
+a slow drift, logged only every 1000 steps, so neither onset rule fires. Do not read the numbers until
+calibration is done.
+
+\paragraph{Caveats.} The estimate depends heavily on the step size $\epsilon$, the localisation $\gamma$ and the
+inverse temperature $n\beta$. Our first calibration found that $\gamma\leq 100$ never equilibrates (the loss
+trace keeps drifting, and $\hat\lambda$ scales with $\epsilon$), which made the original values meaningless.
+The current settings ($\epsilon=3\times10^{-5}$, $\gamma=1000$) are provisional; see Section~\ref{sec:todo}.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{llc_basins.pdf}
+  \caption{Analytic illustration (no training run). Left: two minima with equal loss but different
+  degeneracy, and the tempered posterior each induces. Right: the volume of near-optimal parameters scales as
+  $\epsilon^\lambda$; the degenerate minimum has the smaller exponent.}
+  \label{fig:llc}
+\end{figure}
+
+%======================================================================
+\section{Turning a curve into an alarm: the onset rule}
+\label{sec:onset}
+
+An indicator is only useful if a fixed rule turns it into a yes/no alarm at a definite step. The harness uses
+one rule for every indicator so that indicators are compared, not rules.
+
+\paragraph{Preprocessing.} Let $m$ be the memorisation step. Drop every log before $m + 1000$ (the
+memorisation transient is noisy and would otherwise set the baseline). For positive, heavy-tailed indicators
+(weight norm, effective rank $e^H$, ILDR, commutator defect, LLC) work with $y_t=\log x_t$, so a $z$-score
+measures \emph{relative} change.
+
+\paragraph{Robust $z$-score.} Against a baseline set $\mathcal B_t$ of earlier values,
+\[
+  z_t = \frac{y_t - \operatorname{median}(\mathcal B_t)}{\max\big(1.4826\cdot\operatorname{MAD}(\mathcal B_t),\ s_{\min}\big)},
+  \qquad \operatorname{MAD}(\mathcal B) = \operatorname{median}_{b\in\mathcal B}\big|b - \operatorname{median}(\mathcal B)\big|.
+\]
+The factor $1.4826$ makes the MAD match the standard deviation for Gaussian data, but a single spike barely
+moves it. The floor $s_{\min}=0.05$ (about a 5\% change in log units) stops a perfectly flat baseline from
+turning tiny wiggles into huge $z$.
+
+\paragraph{Two baselines.}
+\begin{itemize}
+  \item \textbf{Plateau:} $\mathcal B_t$ is fixed, the first 10 logs after settling. It detects a change in
+  \emph{level}, so steady drift eventually fires it.
+  \item \textbf{Rolling:} $\mathcal B_t$ is the 10 logs immediately before $t$. Steady drift scores
+  $z\approx 0$, so it only fires on a change in \emph{rate}.
+\end{itemize}
+The alarm fires at the first of two consecutive logs with signed $z_t \geq 3$ (sign set by the expected
+direction; $|z_t|$ for the head metrics). The lead time is $t_{\text{grok}} - t_{\text{onset}}$.
+
+Figure~\ref{fig:onset} shows both rules on the commutator defect, together with the source paper's own rule
+(fire when the defect exceeds $10\times$ the median of the first three measurements and 20).
+
+\paragraph{What this run shows about the rules.} Table~\ref{tab:leads} lists the lead times. Three lessons:
+\begin{enumerate}
+  \item \textbf{The plateau rule rewards drift.} Weight norm, effective rank and ILDR all ``fire'' 2600--5000
+  steps early, many of them as soon as scoring starts. Without controls these leads are meaningless: if the same
+  drift happens in runs that never grok, they are false positives.
+  \item \textbf{The rolling rule ignores smooth trends}, including real ones like ILDR's exponential growth.
+  \item \textbf{Spikes defeat both.} On the commutator defect, the plateau rule catches the genuine climb (1500
+  steps early), but the rolling rule fires at step 4600 on a spike (a 25\% rise at 4600, then a $35\times$ spike at
+  4700), a false alarm. The paper's rule fires on an even earlier spike at 1600. In an earlier run with the
+  \emph{same seed} (MPS is not bit-reproducible; that run grokked at 7200), the rolling rule instead fired 1300
+  steps early on the genuine climb. The scale floor $s_{\min}=0.05$ is too small for an indicator this noisy:
+  a 25\% wiggle scores $z\approx 5$. Candidate fixes (do not tune them on seed 0 alone): a per-indicator floor set
+  from the plateau noise, requiring more consecutive points, or smoothing with a rolling median before scoring.
+\end{enumerate}
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{@{}lrr@{}}
+\toprule
+Indicator & Plateau rule & Rolling rule \\
+\midrule
+Weight norm & $+2600$ & $-700$ \\
+Effective rank $H$ & $+5000$ & never \\
+ILDR & $+5000$ & never \\
+Head cosine similarity & $-100$ & never \\
+Head entropy std & $+300$ & $+800$ \\
+Commutator defect & $+1500$ & $+3200$ (spike) \\
+LLC (provisional) & never & never \\
+\midrule
+ILDR, paper rule & \multicolumn{2}{c}{$+2600$} \\
+Commutator, paper rule & \multicolumn{2}{c}{$+6200$ (spike)} \\
+\bottomrule
+\end{tabular}
+\caption{Lead times in steps (grok step $-$ onset step; positive is early) on this run, grok step 7800. One run,
+no controls: these show how the rules behave, not which indicator is best.}
+\label{tab:leads}
+\end{table}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{onset_rule.pdf}
+  \caption{Onset detection on the commutator defect. Top: the raw defect (log scale), the ignored settle period,
+  and the plateau baseline band. Middle and bottom: the plateau and rolling $z$-scores, the threshold and the
+  step where each rule fires. The rolling rule fires on a spike at step 4600; the plateau rule catches the
+  genuine climb at step 6300.}
+  \label{fig:onset}
+\end{figure}
+
+\paragraph{How indicators will be scored.} On the sweep, for each indicator and rule:
+\begin{itemize}
+  \item \textbf{Lead time} on grokking runs (median, and as a fraction of plateau length);
+  \item \textbf{False-positive rate}: the fraction of non-grokking controls in which the alarm fires;
+  \item \textbf{AUROC}: how well the maximum signed $z$ up to a fixed step separates runs that will grok from
+  runs that will not, with no threshold;
+  \item \textbf{Hold-out protocol:} the rule is tuned on seed 0 only and reported on the other seeds.
+\end{itemize}
+An indicator that fires early in every grokking run but also in every control is useless; the false-positive
+column decides.
+
+%======================================================================
+\section{TODO: LLC calibration}
+\label{sec:todo}
+
+\todo{Finish calibrating the LLC sampler before using \texttt{llc} in any comparison. Until then, treat every
+LLC value (including Figure~\ref{fig:grid}) as unreliable.}
+
+\paragraph{Status.} \texttt{llc\_calibrate.py} swept $\epsilon\in\{10^{-5},3\times10^{-5},10^{-4}\}$,
+$\gamma\in\{10,100,1000\}$ and $n\beta\in\{0.1,1\}\times n/\log n$ at steps 1000, 5000 and 9000. Only
+$\gamma=1000$ equilibrated; $\epsilon=10^{-4}$ was unstable after grokking. Provisional defaults:
+$\epsilon=3\times10^{-5}$, $\gamma=1000$, $n\beta=n/\log n$.
+
+\paragraph{Remaining steps.}
+\begin{enumerate}
+  \item \textbf{Finer grid:} $\gamma\in\{300,1000,3000\}$, $\epsilon\in\{10^{-5},3\times10^{-5}\}$, longer
+  chains (e.g.\ 500 burn-in, 1000 draws, 4 chains).
+  \item \textbf{Acceptance criteria:} no divergence; loss trace flat after burn-in ($|\text{drift}|\ll\hat\lambda$);
+  chain standard deviation small relative to $\hat\lambda$; $\hat\lambda$ stable to within $\sim$10\% when
+  $\epsilon$ halves.
+  \item \textbf{Localisation control:} check that $\hat\lambda$ is not dominated by $\gamma$. Compare against
+  $n\beta\to 0$, where the posterior is set by the localisation term alone and the estimate should go to zero.
+  \item \textbf{Known-answer check:} run the estimator on a model with a known learning coefficient (e.g.\ a
+  regular linear regression, $\lambda=d/2$, or a deep linear network with known $\lambda$) and confirm it
+  recovers it.
+  \item \textbf{Cross-check} against \texttt{devinterp}'s estimator if it installs on Python 3.13, noting its
+  two documented differences (init loss averaged over 32 minibatches; burn-in included in the mean).
+  \item \textbf{Resolve the trend:} at $n\beta=0.1\cdot n/\log n$ the provisional estimate fell on the plateau
+  and \emph{rose} after grokking ($33\to 11\to 23$), opposite to the literature. Determine whether this survives
+  calibration.
+  \item \textbf{Freeze} the chosen settings in \texttt{RunConfig} and record them in the README before the sweep
+  that uses LLC.
+\end{enumerate}
+
+%======================================================================
+\section*{References}\raggedright
+\small
+\begin{itemize}
+  \item Golwala (2026). Inter/intra-class distance ratio as an early signal of grokking. arXiv:2604.20923.
+  \item Lau, Furman, Wang, Murfet, Wei (2024). The local learning coefficient: a singularity-aware complexity
+  measure. arXiv:2308.12108.
+  \item Liu, Michaud, Tegmark (2022). Omnigrok: grokking beyond algorithmic data. arXiv:2210.01117.
+  \item Nanda, Chan, Lieberum, Smith, Steinhardt (2023). Progress measures for grokking via mechanistic
+  interpretability. arXiv:2301.05217.
+  \item Roy, Vetterli (2007). The effective rank: a measure of effective dimensionality. EUSIPCO.
+  \item Verma (2026). Attention-head diagnostics for grokking. arXiv:2605.20441.
+  \item Watanabe (2009). \emph{Algebraic Geometry and Statistical Learning Theory}. Cambridge University Press.
+  \item Xu (2026). Early-warning signals of grokking via loss-landscape geometry. arXiv:2602.16967.
+  \item Yunis et al.\ (2024). Approaching deep learning through the spectral dynamics of weights.
+  arXiv:2408.11804.
+\end{itemize}
+Paper titles for Golwala and Verma are paraphrased; check them against arXiv before citing.
+
+\end{document}

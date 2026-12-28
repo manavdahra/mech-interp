@@ -1,0 +1,19 @@
+{
+ "run": "add_p113_f0.3_wd1_is1_lr0.001_L1d128_s0",
+ "memo_step": 200,
+ "grok_step": 7800,
+ "snapshots": [
+  [
+   "memorised",
+   800
+  ],
+  [
+   "plateau",
+   4000
+  ],
+  [
+   "grokked",
+   9400
+  ]
+ ]
+}
