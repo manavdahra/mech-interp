@@ -1,5 +1,5 @@
 """Interactive attention view, drawn by explorer.html and explorer.js."""
-import json, uuid
+import html, json, uuid
 from pathlib import Path
 import torch
 from IPython.display import HTML
@@ -7,9 +7,10 @@ from IPython.display import HTML
 HERE = Path(__file__).parent
 
 @torch.no_grad()
-def explore(models, texts, chars, title, start):
+def explore(models, texts, chars, title, start, save_to=None):
     """models: {name: model}, texts: {name: one sequence of token ids}, chars: the character for each token id,
-    start: the token selected at first. model(x) must return (next-token scores, attention pattern)."""
+    start: the token selected at first. model(x) must return (next-token scores, attention pattern).
+    save_to: optional file for a copy that opens in any browser."""
     label = lambda i: chars[i].replace(" ", "_")
 
     def view(model, x):
@@ -26,4 +27,5 @@ def explore(models, texts, chars, title, start):
             "DATA": json.dumps(data).replace("<", "\\u003c")}
     page = (HERE / "explorer.html").read_text(encoding="utf-8")
     for key, value in fill.items(): page = page.replace("{{" + key + "}}", value)
+    if save_to: Path(save_to).write_text(f'<!DOCTYPE html>\n<meta charset="utf-8">\n<title>{html.escape(title)}</title>\n{page}', encoding="utf-8")
     return HTML(page)
