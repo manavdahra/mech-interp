@@ -1,0 +1,42 @@
+<!-- Interactive attention view. explore() in explorer.py fills in the {{placeholders}}. -->
+<style>
+  .explorer { background: #fff; color: #222; font: 14px system-ui, sans-serif; padding: 12px; border: 1px solid #ddd; border-radius: 8px; }
+  .explorer .title { font-weight: 600; margin-bottom: 6px; }
+  .explorer .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .explorer .controls button + span { margin-left: 14px; }
+  .explorer .guess { margin-top: 8px; }
+  .explorer .drawing { overflow-x: auto; }
+  .explorer .help { color: #666; font-size: 12px; }
+
+  .explorer button { cursor: pointer; padding: 4px 10px; border: 1px solid #bbb; border-radius: 6px; background: #fff; color: #222; }
+  .explorer button[aria-pressed="true"] { border-color: #1b64be; background: #1b64be; color: #fff; }
+
+  .explorer .arrow { fill: none; stroke: #1b64be; }
+  .explorer .arrow-tip { fill: #1b64be; }
+  .explorer .weight { font-size: 10px; fill: #444; text-anchor: middle; }
+  .explorer .token { cursor: pointer; }
+  .explorer .token:first-of-type { cursor: default; }
+  .explorer .token rect { fill: #f3f3f3; }
+  .explorer .token text { font: 16px monospace; fill: #222; text-anchor: middle; }
+  .explorer .token.selected rect { fill: #ffe2cf; }
+  .explorer .token.selected text { font-weight: 700; }
+  .explorer .token.future text { fill: #aaa; }
+</style>
+
+<div class="explorer" id="{{ID}}">
+  <div class="title"></div>
+  <div class="controls"></div>
+  <div class="guess"></div>
+  <div class="drawing"><svg></svg></div>
+  <div class="help">
+    Point at a token to see where the head looks when predicting it.
+    Thicker arrows mean more attention; weights below 3% are hidden.
+  </div>
+</div>
+
+<script>
+(() => {
+{{SCRIPT}}
+drawExplorer(document.getElementById("{{ID}}"), {{DATA}});
+})();
+</script>
