@@ -60,10 +60,10 @@ Only compare mixed and control on **6-letter words** (section 6 of the notebook)
 |---|---|---|---|---|
 | Mixed, seed 0 | 8,000 (finished) | 100% | 99.2% | 27.7% |
 | Control, seed 0 | 8,000 (finished) | 100% | 99.4% | 0% |
-| Mixed, seed 1 | 6,000 | 99.2% | 95.8% | 14.1% |
-| Control, seed 1 | 7,000 | 100% | 100% | 0% |
-| Mixed, seed 2 | not started | | | |
-| Control, seed 2 | not started | | | |
+| Mixed, seed 1 | 8,000 (finished) | 99.5% | 95.5% | 13.2% |
+| Control, seed 1 | 8,000 (finished) | 100% | 100% | 0% |
+| Mixed, seed 2 | in progress | | | |
+| Control, seed 2 | in progress | | | |
 
 Whole-word accuracy of the finished mixed model (seed 0) on the endings it never saw:
 
@@ -76,7 +76,7 @@ Whole-word accuracy of the finished mixed model (seed 0) on the endings it never
 
 The control gets 0% on the three 6-letter cases, where the mixed model averages about 16%.
 
-**Working conclusion, to be checked against seeds 1 and 2:** longer words help a little, but the model does not learn the full rule. For seed 0, copying the unchanged letters is almost always right and sorting the rest is 83-100% right. The swap is what fails, from 0% to 99% depending on the ending.
+**Working conclusion, to be checked in detail for seeds 1 and 2:** longer words help a little, but the model does not learn the full rule. For seed 0, copying the unchanged letters is almost always right and sorting the rest is 83-100% right. The swap is what fails, from 0% to 99% depending on the ending.
 
 ## What is left
 
