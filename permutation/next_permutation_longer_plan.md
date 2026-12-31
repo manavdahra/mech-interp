@@ -1,6 +1,6 @@
 # Plan: can longer words push the model towards the general rule?
 
-Status on 31 December 2026: **training in progress, write-up not started.** This file has what you need to finish the experiment without any earlier context.
+Status on 31 December 2026: **finished.** All 6 models are trained and the results are written up in the notebook. This file has what you need to continue from here without any earlier context.
 
 ## Background
 
@@ -54,43 +54,26 @@ Notebook: [`next_permutation_longer.ipynb`](next_permutation_longer.ipynb)
 
 Only compare mixed and control on **6-letter words** (section 6 of the notebook). Their overall "new endings" numbers cover different words and are not comparable.
 
-## Results so far
+## Results
 
-| Model | Rounds done | Trained steps | New steps, familiar ending | New endings |
-|---|---|---|---|---|
-| Mixed, seed 0 | 8,000 (finished) | 100% | 99.2% | 27.7% |
-| Control, seed 0 | 8,000 (finished) | 100% | 99.4% | 0% |
-| Mixed, seed 1 | 8,000 (finished) | 99.5% | 95.5% | 13.2% |
-| Control, seed 1 | 8,000 (finished) | 100% | 100% | 0% |
-| Mixed, seed 2 | in progress | | | |
-| Control, seed 2 | in progress | | | |
+| Accuracy, whole word | Mixed 1 | Mixed 2 | Mixed 3 | Control 1 | Control 2 | Control 3 |
+|---|---|---|---|---|---|---|
+| Trained steps | 100% | 99.8% | 99.9% | 100% | 100% | 100% |
+| New steps, familiar ending | 99.4% | 95.5% | 95.9% | 99.4% | 99.4% | 92.5% |
+| New endings, all lengths trained on | 30.5% | 14.5% | 43.1% | 0% | 0% | 1.0% |
+| New endings, 6-letter words only (fair comparison) | 17% | 0% | 22% | 0% | 0% | 1% |
 
-Whole-word accuracy of the finished mixed model (seed 0) on the endings it never saw:
+Model 1 is seed 0, model 2 is seed 1 and model 3 is seed 2.
 
-| New ending | 6 letters | 7 letters | 8 letters |
-|---|---|---|---|
-| `adcb -> bacd` | 4% | 1% | 0% |
-| `cedba -> dabce` | 43% | 27% | 28% |
-| `efdcba -> fabcde` | 0% | 38% | 4% |
-| `cgfedba -> dabcefg` | - | 99% | 92% |
+**Conclusion:** the models do not learn the full rule. Longer words helped 2 of the 3 models on the fair comparison, and did nothing for the third.
 
-The control gets 0% on the three 6-letter cases, where the mixed model averages about 16%.
+- On new endings, sorting the rest is right 90-96% of the time (controls: 38-68%), but the swap only 18-45%. The swap is the part that fails.
+- New endings of 7 letters often work (54-100%). New endings of 4 letters never do (0-3%). We don't know why.
+- The seeds differ in both random start and held-out endings, so the gap between models can't be explained by either one alone.
 
-**Working conclusion, to be checked in detail for seeds 1 and 2:** longer words help a little, but the model does not learn the full rule. For seed 0, copying the unchanged letters is almost always right and sorting the rest is 83-100% right. The swap is what fails, from 0% to 99% depending on the ending.
+## Next experiment
 
-## What is left
-
-1. **Train the remaining models.** Run the notebook from top to bottom inside `permutation/`. It loads any model it finds in `model_weights/` and trains the missing ones. Allow about 7 minutes per model when nothing else uses the GPU (Apple M4). Running several at once saves almost no time.
-2. **Check the pattern.** Do all 3 mixed models beat their control on 6-letter words? Is the swap the weak part each time? Do any endings succeed for all lengths, like `cgfedba` did?
-3. **Write the text.** Replace each `TODO` in the notebook, using the results of all 6 models:
-   - `TRAIN`: overall accuracy, mixed and control
-   - `GRID`: which endings work and which fail
-   - `CONTROL`: whether longer words helped, on 6-letter words
-   - `PARTS`: which part of the rule fails, and which wrong letter gets swapped in
-   - `END`: the conclusion
-4. **Clean up.** Remove the "work in progress" note, look at both figures (`figures/longer_1_accuracy.png` and `figures/longer_2_endings.png`), and save the notebook with its outputs.
-
-Style: match the two earlier notebooks. Plain words, short sentences, "What do we see?" after each result, and clear limits on what the results show.
+**Let the model show its working.** Have it write the letter it will swap in before it writes the answer, and keep everything else the same: lengths, held-out endings, seeds and training. If the swap is the bottleneck, accuracy on new endings should go up. If the model still picks the wrong letter, the problem is the comparison itself, and a deeper model or more endings are the next things to try.
 
 ## Good to know
 
@@ -98,11 +81,11 @@ Style: match the two earlier notebooks. Plain words, short sentences, "What do w
 - A saved model is only reused if its settings match `cfg` exactly. Changing any value in `Config` means training again and **overwrites** the saved file. `LENGTHS` and `HELD_SIZES` are not part of that check, so delete the saved `next_permutation_lengths*` models if you change either one.
 - The notebook checks that no held-out ending or step appears in training.
 - The dependencies are `torch`, `numpy` and `matplotlib`.
-- The whole notebook has been run once with very short training to check that every cell works. It has not yet been run with fully trained models.
+- Allow about 7 minutes of training per model when nothing else uses the GPU (Apple M4). Running several at once saves almost no time.
 
-## Ideas for after this
+## Other ideas
 
-1. **Show the working.** Let the model write the letter it will swap in before it writes the answer. This targets the part that fails, so try it first.
-2. **More endings.** Words of up to 10 letters have 45 kinds.
-3. **A deeper model,** to give it more room to compare letters.
+1. **More endings.** Words of up to 10 letters have 45 kinds.
+2. **A deeper model,** to give it more room to compare letters.
+3. **Separate the two causes.** Train several random starts with the same held-out endings.
 4. **Look inside.** Which heads find a letter's place in the first word, and which ones compare places?
